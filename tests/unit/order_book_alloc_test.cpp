@@ -3,7 +3,9 @@
 #endif
 
 #include "mlab/book/order_book.hpp"
+#include "mlab/matching/matching_engine.hpp"
 
+#include <array>
 #include <cassert>
 #include <cstddef>
 #include <cstdlib>
@@ -78,6 +80,28 @@ void test_recentering_in_both_directions_preserves_fifo_without_allocating() {
     assert(book.queue_position(2) == 10);
     assert(book.execute(1, 10) == mlab::BookError::None);
     assert(book.queue_position(2) == 0);
+}
+
+template <typename IndexPolicy>
+void test_matching_engine_hot_path_does_not_allocate() {
+    mlab::OrderBook<IndexPolicy> book(8);
+    assert(book.add(1, mlab::Side::Sell, 101, 2) == mlab::BookError::None);
+    mlab::MatchingEngine engine{book};
+    std::array<mlab::ExecutionReport, 16> reports{};
+
+    g_allocation_count = 0;
+    g_count_allocations = true;
+    const auto crossed = engine.submit(
+        mlab::OrderRequest{.id = 2, .side = mlab::Side::Buy, .price = 101, .qty = 5},
+        reports);
+    const auto modified = engine.modify(2, 98, 4, reports);
+    const auto cancelled = engine.cancel(2, reports);
+    g_count_allocations = false;
+
+    assert(crossed.status == mlab::ProcessStatus::Completed);
+    assert(modified.status == mlab::ProcessStatus::Completed);
+    assert(cancelled.status == mlab::ProcessStatus::Completed);
+    assert(g_allocation_count == 0);
 }
 
 template <typename Book>
@@ -170,6 +194,8 @@ int main() {
     test_dense_steady_state_operations_do_not_allocate<
         mlab::OrderBook<mlab::PagedDirectIndex>>();
     test_recentering_in_both_directions_preserves_fifo_without_allocating();
+    test_matching_engine_hot_path_does_not_allocate<mlab::OpenAddressingIndex>();
+    test_matching_engine_hot_path_does_not_allocate<mlab::PagedDirectIndex>();
     test_sparse_levels_and_new_id_pages_do_not_allocate<
         mlab::OrderBook<mlab::OpenAddressingIndex>>();
     test_sparse_levels_and_new_id_pages_do_not_allocate<

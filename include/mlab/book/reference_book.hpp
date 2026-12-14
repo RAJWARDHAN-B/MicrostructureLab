@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <functional>
 #include <list>
+#include <limits>
 #include <locale>
 #include <map>
 #include <optional>
@@ -50,6 +51,9 @@ struct BookOrder {
 
 class ReferenceBook {
 public:
+    explicit ReferenceBook(std::size_t capacity = std::numeric_limits<std::size_t>::max()) noexcept
+        : capacity_(capacity) {}
+
     /// Adds a nonzero-quantity order at the back of its price-level FIFO queue.
     /// Prices are accepted as supplied; duplicate IDs, invalid sides, and zero
     /// quantities are rejected without changing the book.
@@ -59,6 +63,12 @@ public:
         }
         if (qty == 0) {
             return BookError::InvalidQuantity;
+        }
+        if (orders_.contains(id)) {
+            return BookError::DuplicateOrderId;
+        }
+        if (orders_.size() >= capacity_) {
+            return BookError::CapacityExceeded;
         }
         if (side == Side::Buy) {
             return add_to_levels(bids_, id, side, price, qty);
@@ -104,14 +114,38 @@ public:
             return BookError::ReplacementIdMatchesOld;
         }
 
-        const auto side = old_order_it->second.side;
-        const auto add_error = add(new_id, side, price, qty);
-        if (!succeeded(add_error)) {
-            return add_error;
+        if (orders_.contains(new_id)) {
+            return BookError::DuplicateOrderId;
         }
-        const auto current_old_order_it = orders_.find(old_id);
-        erase_order(current_old_order_it);
-        return BookError::None;
+        const auto side = old_order_it->second.side;
+        erase_order(old_order_it);
+        return add(new_id, side, price, qty);
+    }
+
+    /// Modifies a live order. Quantity reductions at the same price retain priority;
+    /// quantity increases or price changes lose priority but keep the order ID.
+    [[nodiscard]] BookError modify(OrderId id, Price price, Qty qty) {
+        if (qty == 0) {
+            return BookError::InvalidQuantity;
+        }
+        const auto order_it = orders_.find(id);
+        if (order_it == orders_.end()) {
+            return BookError::OrderNotFound;
+        }
+        const auto old_price = order_it->second.price;
+        const auto side = order_it->second.side;
+        const auto old_qty = order_it->second.order->qty;
+        if (old_price == price && qty <= old_qty) {
+            if (qty < old_qty) {
+                return cancel(id, old_qty - qty);
+            }
+            return BookError::None;
+        }
+        const auto removed = remove(id);
+        if (removed != BookError::None) {
+            return removed;
+        }
+        return add(id, side, price, qty);
     }
 
     /// Returns the best price level, or nullopt when that side is empty.
@@ -122,6 +156,31 @@ public:
     /// Returns the best price level, or nullopt when that side is empty.
     [[nodiscard]] std::optional<BookLevel> best_ask() const noexcept {
         return best_level(asks_);
+    }
+
+    /// Returns the FIFO head order at the best price on a side.
+    [[nodiscard]] std::optional<BookOrder> best_order(Side side) const noexcept {
+        if (!is_valid_side(side)) {
+            return std::nullopt;
+        }
+        if (side == Side::Buy) {
+            if (bids_.empty() || bids_.begin()->second.orders.empty()) {
+                return std::nullopt;
+            }
+            return bids_.begin()->second.orders.front();
+        }
+        if (asks_.empty() || asks_.begin()->second.orders.empty()) {
+            return std::nullopt;
+        }
+        return asks_.begin()->second.orders.front();
+    }
+
+    [[nodiscard]] std::optional<BookOrder> find_order(OrderId id) const noexcept {
+        const auto order_it = orders_.find(id);
+        if (order_it == orders_.end()) {
+            return std::nullopt;
+        }
+        return *order_it->second.order;
     }
 
     /// Returns a price level's aggregate quantity and order count.
@@ -189,6 +248,10 @@ public:
         return qty_ahead;
     }
 
+    [[nodiscard]] std::size_t available_capacity() const noexcept {
+        return capacity_ - orders_.size();
+    }
+
     /// Visits bids from highest to lowest, then asks from lowest to highest;
     /// orders within each price level are visited in FIFO order.
     template <typename Function>
@@ -203,6 +266,29 @@ public:
         };
         visit_side(bids_);
         visit_side(asks_);
+    }
+
+    template <typename Function>
+    void for_each_order_on_side(Side side, Function&& function) const {
+        if (!is_valid_side(side)) {
+            return;
+        }
+        const auto visit = [&function](const auto& levels) {
+            for (const auto& [price, price_level] : levels) {
+                static_cast<void>(price);
+                for (const auto& order : price_level.orders) {
+                    if (!std::invoke(function, order)) {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        };
+        if (side == Side::Buy) {
+            visit(bids_);
+        } else {
+            visit(asks_);
+        }
     }
 
     /// Returns the complete book in canonical text form: BIDS then ASKS, each
@@ -348,6 +434,7 @@ private:
     BidLevels bids_;
     AskLevels asks_;
     std::unordered_map<OrderId, OrderHandle> orders_;
+    std::size_t capacity_;
 };
 
 }  // namespace mlab

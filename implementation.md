@@ -11,7 +11,7 @@ This is the working plan for the project. Follow it phase by phase. Each phase l
 | 0 | Foundations, tooling, core types | M1 | [x] |
 | 1 | Reference order book (correctness oracle) | M1 | [x] |
 | 2 | High-performance L3 order book | M1 | [x] |
-| 3 | Matching engine | M1 | [ ] |
+| 3 | Matching engine | M1 | [x] |
 | 4 | NASDAQ ITCH 5.0 parser and synthetic feed generator | M1 | [ ] |
 | 5 | Lock-free pipeline and threading model | M2 | [ ] |
 | 6 | Latency engineering and measurement | M2 | [ ] |
@@ -365,19 +365,31 @@ static_assert(sizeof(Order) == 32);
 - No allocations. The output is a caller-provided span or ring.
 
 ### Tasks
-- [ ] `matching/order_types.hpp`, `matching/exec_report.hpp`, `matching/matching_engine.hpp`.
-- [ ] A reference matcher built on `ReferenceBook` for differential testing.
-- [ ] Scenario tests: walking multiple levels, partial fills, FOK rejected when liquidity is insufficient, a post-only order that would cross (rejected), an IOC remainder being cancelled, modify semantics, and price-time priority across equal prices.
-- [ ] **Property tests** (invariants checked after every operation):
+- [x] `matching/order_types.hpp`, `matching/exec_report.hpp`, `matching/matching_engine.hpp`. Reports use caller-owned spans; undersized buffers leave book state and sequence unchanged.
+- [x] A reference matcher instantiated on `ReferenceBook` for differential testing. The oracle book accepts a configured capacity so capacity rejections are comparable.
+- [x] Scenario tests: walking multiple levels, partial fills, FOK rejection and success, crossing post-only rejection, IOC remainder cancellation, modify semantics, and FIFO priority.
+- [x] **Property checks** in scenario tests and the seeded differential harness:
   - The book is never crossed at rest (`best_bid < best_ask`).
-  - Quantity is conserved: submitted = filled + resting + cancelled + rejected.
+  - For each incoming order request, quantity is conserved across taker fills, resting remainder, cancellation, or rejection. Maker-side quantities are reduced by those same fills.
   - Fills are never at a worse price than the taker's limit.
-  - FIFO holds within a price level.
-- [ ] Benchmarks: passive add, aggressive order with 1/5/20 fills, cancel-heavy workload.
+  - FIFO is asserted by scenario tests; canonical full-book dumps are compared periodically in the differential harness.
+- [x] Benchmarks: passive add, aggressive order with 1/5/20 fills, cancel-heavy workload.
+
+### Phase 3 implementation decisions
+- `GTC` and `Day` both rest for the lifetime of the in-memory book; there is no session clock or end-of-day expiry yet.
+- Market orders require IOC or FOK. IOC/FOK may also be limit-protected; only limit orders can rest.
+- A price/size modification that would cross is treated as an aggressive limit order: it emits `Modified`, then maker-price fills, and rests any unfilled remainder at the new price. Same-price quantity reductions retain priority; increases and price changes lose priority.
+- Self-trade prevention is deferred: orders do not yet carry participant/owner identifiers, so the engine cannot identify self-trades correctly.
+- The engine is shared by the optimized and reference books. Differential testing compares book implementations; independent scenario and property checks cover matching semantics.
 
 ### Exit criteria
 - The differential and property tests pass for 10⁷+ random requests with sanitizers enabled.
 - Latency benchmarks are recorded in the journal.
+
+### Status (2026-12-15)
+- [x] Short UBSan gate: 10/10 CTest targets passed, including the matching scenarios, allocation guard, and 50,000-request differential check per index policy.
+- [x] Full gate: `bash scripts/run_matching_soak.sh build/<preset>` (10 seeds × 10⁶ requests = 10⁷ per index policy) passed under ASan (59 s) and UBSan (42 s).
+- [x] Batched `mlab_matching_bench` baseline recorded in the [optimization journal](docs/optimization-journal.md#phase-3-matching-benchmarks). Median CPU time was 67.0 ns for passive add, 54.0 ns for cancel, and 96.4 / 340 / 1,300 ns for incoming orders with 1 / 5 / 20 fills.
 
 ---
 

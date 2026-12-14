@@ -136,12 +136,62 @@ public:
         return BookError::None;
     }
 
+    /// Modifies a live order. Quantity reductions at the same price retain priority;
+    /// quantity increases or price changes lose priority but keep the order ID.
+    [[nodiscard]] BookError modify(OrderId id, Price price, Qty qty) {
+        if (qty == 0) {
+            return BookError::InvalidQuantity;
+        }
+        const auto order_index = index_.find(id);
+        if (!order_index) {
+            return BookError::OrderNotFound;
+        }
+        const auto* order = pool_.get(*order_index);
+        MLAB_VERIFY(order != nullptr);
+        const auto side = order_sides_[*order_index];
+        if (order->price == price && qty <= order->qty) {
+            if (qty < order->qty) {
+                return cancel(id, order->qty - qty);
+            }
+            return BookError::None;
+        }
+        remove_order(*order_index);
+        return add(id, side, price, qty);
+    }
+
     [[nodiscard]] std::optional<BookLevel> best_bid() const noexcept {
         return best_level(bids_, true);
     }
 
     [[nodiscard]] std::optional<BookLevel> best_ask() const noexcept {
         return best_level(asks_, false);
+    }
+
+    /// Returns the FIFO head order at the best price on a side.
+    [[nodiscard]] std::optional<BookOrder> best_order(Side side) const noexcept {
+        if (!is_valid_side(side)) {
+            return std::nullopt;
+        }
+        const auto& ladder = ladder_for(side);
+        const auto price = ladder.best_price(side == Side::Buy);
+        if (!price) {
+            return std::nullopt;
+        }
+        const auto* level = ladder.find(*price);
+        MLAB_VERIFY(level != nullptr && level->head != kNilIndex);
+        const auto* order = pool_.get(level->head);
+        MLAB_VERIFY(order != nullptr);
+        return BookOrder{order->id, side, *price, order->qty};
+    }
+
+    [[nodiscard]] std::optional<BookOrder> find_order(OrderId id) const noexcept {
+        const auto order_index = index_.find(id);
+        if (!order_index) {
+            return std::nullopt;
+        }
+        const auto* order = pool_.get(*order_index);
+        MLAB_VERIFY(order != nullptr);
+        return BookOrder{id, order_sides_[*order_index], order->price, order->qty};
     }
 
     [[nodiscard]] std::optional<BookLevel> level(Side side, Price price) const noexcept {
@@ -186,10 +236,35 @@ public:
         return qty_ahead;
     }
 
+    [[nodiscard]] std::size_t available_capacity() const noexcept {
+        return pool_.available();
+    }
+
     template <typename Function>
     void for_each_order(Function&& function) const {
         visit_side(bids_, Side::Buy, function);
         visit_side(asks_, Side::Sell, function);
+    }
+
+    template <typename Function>
+    void for_each_order_on_side(Side side, Function&& function) const {
+        if (!is_valid_side(side)) {
+            return;
+        }
+        const auto& ladder = ladder_for(side);
+        ladder.for_each_level(side == Side::Buy, [this, side, &function](Price price,
+                                                                         const PriceLadder::Level& level) {
+            auto order_index = level.head;
+            while (order_index != kNilIndex) {
+                const auto* order = pool_.get(order_index);
+                MLAB_VERIFY(order != nullptr);
+                if (!std::invoke(function, BookOrder{order->id, side, price, order->qty})) {
+                    return false;
+                }
+                order_index = order->next;
+            }
+            return true;
+        });
     }
 
     [[nodiscard]] std::string dump() const {

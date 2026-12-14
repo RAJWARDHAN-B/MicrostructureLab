@@ -71,3 +71,41 @@ and both policies were compared against `ReferenceBook` in each run:
 |---|---|---:|
 | ASan | passed | 455 s |
 | UBSan (`-fno-sanitize-recover`) | passed | 224 s |
+
+## Phase 3: matching benchmarks
+
+The initial Docker run (native `bench` preset, five repetitions) reported
+13,449 ns for cancel, 13,714 ns for passive add, and 13,658 / 14,226 /
+14,768 ns for an incoming order with 1 / 5 / 20 fills (median CPU time).
+The original harness paused and resumed timing for every request. These
+results are not a latency baseline: timer overhead can swamp a short request.
+
+The revised harness times 1,024 requests per batch and pauses only for
+cleanup or replenishment between batches. Google Benchmark normalizes the
+reported times per request; the aggressive cases each include all fills for
+one incoming order. The 2026-12-15 Docker run used the default open-addressing
+book, native `bench` preset, `--benchmark_min_time=0.2s`, and five repetitions.
+
+| Request | Median wall time | Median CPU time |
+|---|---:|---:|
+| Passive add | 66.8 ns | 67.0 ns |
+| Aggressive order, 1 fill | 96.2 ns | 96.4 ns |
+| Aggressive order, 5 fills | 342 ns | 340 ns |
+| Aggressive order, 20 fills | 1,301 ns | 1,300 ns |
+| Cancel | 53.7 ns | 54.0 ns |
+
+These are synthetic per-request microbenchmarks, not tail latencies or a
+before/after engine speedup. Batching changed both the timing overhead and the
+number of resting orders.
+
+## Phase 3: matching soak (exit gate)
+
+[The matching soak](../scripts/run_matching_soak.sh) ran seeds 1 through 10
+with 1,000,000 requests per seed and a dump interval of 10,000. Each preset
+compared the `ReferenceBook`-backed matcher against both optimized index
+policies, for 10 million requests per policy.
+
+| Build | Result | Wall time |
+|---|---|---:|
+| ASan | passed | 59 s |
+| UBSan (`-fno-sanitize-recover=undefined`) | passed | 42 s |

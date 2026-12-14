@@ -19,7 +19,7 @@ constexpr mlab::OrderId kEphemeralIdBase = mlab::OrderId{1} << 40U;
 template <typename Book>
 [[nodiscard]] Book make_book() {
     if constexpr (std::is_same_v<Book, mlab::ReferenceBook>) {
-        return {};
+        return Book{};
     } else {
         return Book{kBookCapacity};
     }

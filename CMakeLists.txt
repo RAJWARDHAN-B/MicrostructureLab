@@ -71,6 +71,21 @@ if(BUILD_TESTING)
     )
     set_tests_properties(order_book_differential_test PROPERTIES TIMEOUT 120)
 
+    add_executable(matching_engine_test tests/unit/matching_engine_test.cpp)
+    target_link_libraries(matching_engine_test PRIVATE mlab_project_options)
+    add_test(NAME matching_engine_test COMMAND matching_engine_test)
+
+    add_executable(matching_engine_differential_test
+        tests/differential/matching_engine_differential_test.cpp
+    )
+    target_link_libraries(matching_engine_differential_test PRIVATE mlab_project_options)
+    add_test(
+        NAME matching_engine_differential_test
+        COMMAND matching_engine_differential_test --seed 12648430 --operations 50000
+            --dump-interval 1000
+    )
+    set_tests_properties(matching_engine_differential_test PROPERTIES TIMEOUT 120)
+
     add_executable(core_smoke_test tests/unit/core_smoke_test.cpp)
     target_link_libraries(core_smoke_test PRIVATE mlab_project_options GTest::gtest_main)
     include(GoogleTest)
@@ -82,3 +97,6 @@ target_link_libraries(mlab_smoke_bench PRIVATE mlab_project_options benchmark::b
 
 add_executable(mlab_book_bench bench/book_bench.cpp)
 target_link_libraries(mlab_book_bench PRIVATE mlab_project_options benchmark::benchmark_main)
+
+add_executable(mlab_matching_bench bench/matching_bench.cpp)
+target_link_libraries(mlab_matching_bench PRIVATE mlab_project_options benchmark::benchmark_main)

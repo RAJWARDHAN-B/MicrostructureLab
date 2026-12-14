@@ -33,6 +33,15 @@ flowchart LR
         BITMAP --> LADDER
     end
 
+    subgraph MATCHING["Matching"]
+        MATCHTYPES["OrderRequest / TIF"]
+        ENGINE["MatchingEngine<Book>"]
+        REPORTS["Caller-owned execution reports"]
+        ORDERBOOK --> ENGINE
+        REF --> ENGINE
+        MATCHTYPES --> ENGINE --> REPORTS
+    end
+
     subgraph VERIFY["Validation"]
         UNIT["Unit and primitive tests"]
         DIFF["Seeded differential tests"]
@@ -46,6 +55,7 @@ flowchart LR
     BENCH --> BENCHTEST
     REF --> DIFF
     ORDERBOOK --> DIFF
+    ENGINE --> DIFF
     ORDERBOOK --> BENCHTEST
     UNIT --> BOOK
 ```
@@ -71,6 +81,14 @@ Key implementation properties:
   ladder shift existing levels in place when recentering.
 - The differential harness applies seeded operations to both implementations
   and compares errors, top-of-book, and complete canonical dumps.
+- `MatchingEngine<Book>` supports limit and market orders, GTC/Day/IOC/FOK,
+  post-only limits, cancel, and modify. It uses the best FIFO maker order and
+  reports fills at the maker's price. Reports are written to a caller-provided
+  span; a short span rejects the request before changing book state.
+- Matching operations on `OrderBook` use preallocated book storage and the
+  report span; the reference implementation allocates by design. The reference
+  matcher shares the matching algorithm and uses `ReferenceBook` as its book
+  oracle.
 
 ## Target end-to-end pipeline
 
