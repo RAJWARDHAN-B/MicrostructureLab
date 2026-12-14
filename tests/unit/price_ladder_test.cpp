@@ -41,6 +41,7 @@ void test_recentering_preserves_levels_and_occupancy() {
     auto* initial = ladder.get_or_create(0);
     initial->total_qty = 4;
     assert(ladder.set_order_count(0, 1));
+    static_cast<void>(ladder.get_or_create(10));
 
     const auto drifted_price = static_cast<mlab::Price>(PriceLadder::kCenterSlot + 10U);
     auto* drifted = ladder.get_or_create(drifted_price);
@@ -49,6 +50,8 @@ void test_recentering_preserves_levels_and_occupancy() {
 
     assert(ladder.find(0)->total_qty == 4);
     assert(ladder.find(drifted_price)->total_qty == 9);
+    const auto* empty_level = ladder.find(10);
+    assert(empty_level != nullptr && empty_level->order_count == 0);
     assert(ladder.best_price(true) == drifted_price);
     assert(ladder.best_price(false) == 0);
     assert(ladder.statistics().recenter_count == 1);
@@ -96,6 +99,33 @@ void test_occupied_level_cannot_be_erased() {
     assert(!ladder.best_price(true));
 }
 
+void test_best_prices_update_when_dense_and_sparse_levels_are_removed() {
+    PriceLadder ladder;
+    const auto low = -static_cast<mlab::Price>(PriceLadder::kSlotCount);
+    const auto high = static_cast<mlab::Price>(PriceLadder::kSlotCount);
+    static_cast<void>(ladder.get_or_create(0));
+    assert(ladder.set_order_count(0, 1));
+    static_cast<void>(ladder.get_or_create(low));
+    assert(ladder.set_order_count(low, 1));
+    static_cast<void>(ladder.get_or_create(high));
+    assert(ladder.set_order_count(high, 1));
+    assert(ladder.best_price(false) == low);
+    assert(ladder.best_price(true) == high);
+
+    assert(ladder.set_order_count(low, 0));
+    assert(ladder.best_price(false) == 0);
+    assert(ladder.best_price(true) == high);
+    assert(ladder.erase(low));
+    assert(ladder.set_order_count(high, 0));
+    assert(ladder.best_price(false) == 0);
+    assert(ladder.best_price(true) == 0);
+    assert(ladder.erase(high));
+    assert(ladder.set_order_count(0, 0));
+    assert(!ladder.best_price(false));
+    assert(!ladder.best_price(true));
+    assert(ladder.erase(0));
+}
+
 void test_extreme_prices_use_sparse_fallback_without_overflow() {
     PriceLadder ladder;
     auto* lowest = ladder.get_or_create(std::numeric_limits<mlab::Price>::min());
@@ -109,6 +139,30 @@ void test_extreme_prices_use_sparse_fallback_without_overflow() {
     assert(ladder.best_price(true) == std::numeric_limits<mlab::Price>::max());
     assert(ladder.best_price(false) == std::numeric_limits<mlab::Price>::min());
     assert(ladder.statistics().sparse_fallback_count == 1);
+
+    auto* middle = ladder.get_or_create(0);
+    middle->total_qty = 1;
+    assert(ladder.set_order_count(0, 1));
+    assert(ladder.best_price(true) == std::numeric_limits<mlab::Price>::max());
+    assert(ladder.best_price(false) == std::numeric_limits<mlab::Price>::min());
+    assert(ladder.statistics().sparse_fallback_count == 2);
+}
+
+void test_sparse_capacity_is_bounded_and_reusable() {
+    PriceLadder ladder(1);
+    static_cast<void>(ladder.get_or_create(0));
+    assert(ladder.set_order_count(0, 1));
+    const auto far = static_cast<mlab::Price>(PriceLadder::kSlotCount) * 2;
+    assert(ladder.get_or_create(far) != nullptr);
+    assert(ladder.get_or_create(far) != nullptr);
+    assert(ladder.get_or_create(far + 1) == nullptr);
+    assert(ladder.sparse_level_count() == 1);
+
+    assert(ladder.erase(far));
+    auto* reused = ladder.get_or_create(far + 1);
+    assert(reused != nullptr && reused->order_count == 0 && reused->total_qty == 0);
+    assert(ladder.find(far) == nullptr);
+    assert(ladder.sparse_level_count() == 1);
 }
 
 }  // namespace
@@ -118,5 +172,7 @@ int main() {
     test_recentering_preserves_levels_and_occupancy();
     test_sparse_fallback_and_migration_after_drift();
     test_occupied_level_cannot_be_erased();
+    test_best_prices_update_when_dense_and_sparse_levels_are_removed();
     test_extreme_prices_use_sparse_fallback_without_overflow();
+    test_sparse_capacity_is_bounded_and_reusable();
 }

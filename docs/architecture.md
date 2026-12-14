@@ -53,11 +53,22 @@ flowchart LR
 Key implementation properties:
 
 - `ReferenceBook` is the simple correctness oracle.
-- `OrderBook` provides the allocation-free implementation.
+- `OrderBook` reserves all storage at construction (order pool, index, dense
+  ladder, and `capacity + 1` sparse levels per side) and performs no heap
+  allocation in `add`, `cancel`, `execute`, `replace`, `remove`, or top-of-book
+  queries. Allocation regression tests cover dense levels, recentering, sparse
+  levels, and IDs that open new paged-index pages. Cold queries (`dump`,
+  `depth`) return allocating containers by design.
 - `ObjectPool` owns 32-byte order records and an intrusive free list.
 - `OpenAddressingIndex` maps order IDs to pool indices.
-- `PriceLadder` combines dense slots with a sparse map fallback.
-- `LevelBitmap` provides O(1) hierarchical best-level discovery.
+- `PagedDirectIndex` maps `id / 256` through a fixed open-addressing page
+  directory into a preallocated, lazily committed page arena; pages return to a
+  free list once their last ID is erased.
+- `PriceLadder` combines dense slots with a fixed-capacity sorted sparse
+  fallback whose level storage is pointer-stable.
+- `LevelBitmap` provides hierarchical best-level discovery; the ladder caches
+  the lowest and highest occupied prices. A separate presence bitmap lets the
+  ladder shift existing levels in place when recentering.
 - The differential harness applies seeded operations to both implementations
   and compares errors, top-of-book, and complete canonical dumps.
 

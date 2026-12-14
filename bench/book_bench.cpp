@@ -13,8 +13,8 @@ namespace {
 constexpr std::size_t kBookCapacity = 1024;
 constexpr std::size_t kLiveOrders = 512;
 constexpr std::size_t kAddBatchSize = 256;
-constexpr mlab::OrderId kAlternateIdBase = 1U << 20U;
-constexpr mlab::OrderId kEphemeralIdBase = 1U << 40U;
+constexpr mlab::OrderId kAlternateIdBase = mlab::OrderId{1} << 20U;
+constexpr mlab::OrderId kEphemeralIdBase = mlab::OrderId{1} << 40U;
 
 template <typename Book>
 [[nodiscard]] Book make_book() {
@@ -53,7 +53,7 @@ void BM_Add(benchmark::State& state) {
         for (std::size_t index = 0; index < kAddBatchSize; ++index) {
             const auto id = kEphemeralIdBase + static_cast<mlab::OrderId>(index);
             const auto price = static_cast<mlab::Price>(100U + (index % 16U) * 2U);
-            const auto result = book.add(id, mlab::Side::Buy, price, 1);
+            auto result = book.add(id, mlab::Side::Buy, price, 1);
             if (result != mlab::BookError::None) {
                 state.SkipWithError("Order add failed");
                 return;
@@ -85,7 +85,7 @@ void BM_Cancel(benchmark::State& state) {
     for (auto _ : state) {
         static_cast<void>(_);
         const auto id = ids[static_cast<std::size_t>(iteration++ % kLiveOrders)];
-        const auto result = book.cancel(id, 1);
+        auto result = book.cancel(id, 1);
         if (result != mlab::BookError::None) {
             state.SkipWithError("Order cancel failed");
             return;
@@ -106,7 +106,7 @@ void BM_Execute(benchmark::State& state) {
     for (auto _ : state) {
         static_cast<void>(_);
         const auto id = ids[static_cast<std::size_t>(iteration++ % kLiveOrders)];
-        const auto result = book.execute(id, 1);
+        auto result = book.execute(id, 1);
         if (result != mlab::BookError::None) {
             state.SkipWithError("Order execution failed");
             return;
@@ -131,8 +131,8 @@ void BM_Replace(benchmark::State& state) {
         const auto new_id =
             old_id < kAlternateIdBase ? old_id + kAlternateIdBase : old_id - kAlternateIdBase;
         const auto price = static_cast<mlab::Price>(100U + iteration % 32U);
-        const auto result = book.replace(old_id, new_id, price,
-                                         std::numeric_limits<mlab::Qty>::max());
+        auto result = book.replace(old_id, new_id, price,
+                                   std::numeric_limits<mlab::Qty>::max());
         if (result != mlab::BookError::None) {
             state.SkipWithError("Order replacement failed");
             return;
@@ -152,8 +152,8 @@ void BM_BestPrice(benchmark::State& state) {
     }
     for (auto _ : state) {
         static_cast<void>(_);
-        const auto bid = book.best_bid();
-        const auto ask = book.best_ask();
+        auto bid = book.best_bid();
+        auto ask = book.best_ask();
         benchmark::DoNotOptimize(bid);
         benchmark::DoNotOptimize(ask);
     }

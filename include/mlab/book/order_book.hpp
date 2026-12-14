@@ -22,8 +22,11 @@ class OrderBook {
 public:
     static constexpr std::size_t kDefaultCapacity = 1U << 16U;
 
+    // Each side can hold at most `capacity` live orders, plus one transiently empty target
+    // level during replace, so `capacity + 1` sparse levels can never be exhausted.
     explicit OrderBook(std::size_t capacity = kDefaultCapacity)
-        : pool_(capacity), index_(capacity), order_sides_(capacity, Side::Buy) {}
+        : pool_(capacity), index_(capacity), order_sides_(capacity, Side::Buy),
+          bids_(capacity + 1U), asks_(capacity + 1U) {}
 
     [[nodiscard]] BookError add(OrderId id, Side side, Price price, Qty qty) {
         if (!is_valid_side(side)) {
@@ -41,6 +44,9 @@ public:
 
         auto& ladder = ladder_for(side);
         auto* level = ladder.get_or_create(price);
+        if (level == nullptr) {
+            return BookError::CapacityExceeded;
+        }
         const auto order_index = pool_.acquire();
         if (order_index == kNilIndex) {
             if (level->order_count == 0) {
@@ -118,6 +124,9 @@ public:
         const auto side = order_sides_[*order_index];
         auto& ladder = ladder_for(side);
         auto* target_level = ladder.get_or_create(price);
+        if (target_level == nullptr) {
+            return BookError::CapacityExceeded;
+        }
         MLAB_VERIFY(index_.replace(old_id, new_id, *order_index));
 
         const bool same_level = order->price == price;

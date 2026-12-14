@@ -10,7 +10,7 @@ This is the working plan for the project. Follow it phase by phase. Each phase l
 |---|---|---|---|
 | 0 | Foundations, tooling, core types | M1 | [x] |
 | 1 | Reference order book (correctness oracle) | M1 | [x] |
-| 2 | High-performance L3 order book | M1 | [-] |
+| 2 | High-performance L3 order book | M1 | [x] |
 | 3 | Matching engine | M1 | [ ] |
 | 4 | NASDAQ ITCH 5.0 parser and synthetic feed generator | M1 | [ ] |
 | 5 | Lock-free pipeline and threading model | M2 | [ ] |
@@ -312,9 +312,11 @@ static_assert(sizeof(Order) == 32);
 **Order lookup: pluggable policy, choose by benchmark**
 - `OpenAddressingIndex`: power-of-two table, linear probing, backward-shift deletion (no tombstones), and a hash of `OrderId` (splitmix64). This is the default.
 - `PagedDirectIndex`: ITCH order reference numbers are unique for the day and roughly increasing. A lazily committed, `mmap`'d sparse array (`MAP_NORESERVE`) maps each id to a pool index with no hashing. Benchmark it against the hash index and record the result in an ADR.
+  - *As built:* a portable variant. `id / 256` is looked up in a fixed open-addressing page directory that points into a page arena sized for `capacity` pages. The arena is allocated uninitialized at construction, so the OS commits only touched pages. Pages are reclaimed when their last id is erased, so arbitrary 64-bit ids stay within the fixed budget.
 
 **Book manager**
 - `BookManager` holds an array of books indexed by `Locate`, because ITCH locate codes are dense and small. Symbol metadata comes from ITCH `R` (Stock Directory) messages.
+  - *Deferred to Phase 4:* it depends on ITCH locate codes and `R` messages, so it is built together with the parser.
 
 ### Tasks
 - [x] `memory/object_pool.hpp` (index-based, free list, capacity fixed at construction).
@@ -329,6 +331,14 @@ static_assert(sizeof(Order) == 32);
 - The differential test passes for 10⁸ operations across 100 seeds with ASan and UBSan enabled.
 - Benchmarks show a large speedup over the reference book, recorded in the journal.
 - Zero allocations after construction (checked by the alloc guard; a temporary version is fine until Phase 6).
+
+### Status (2026-12-14)
+- [x] Zero allocations after construction: sparse levels use a fixed sorted array plus a pointer-stable level pool (`capacity + 1` per side), and `PagedDirectIndex` uses a preallocated page arena with reclamation. Recentering shifts levels in place using a presence bitmap. `tests/unit/order_book_alloc_test.cpp` overrides every `operator new` form and asserts zero allocations for dense, recentering, sparse, and new-page paths on both index policies.
+- [x] Short differential gate in CTest (seed `12648430`, 5×10⁴ operations) passes under ASan and UBSan. UBSan is built with `-fno-sanitize-recover=undefined`, so any UB fails the run.
+- [x] Full gate: `scripts/run_differential_soak.sh` (100 seeds × 10⁶ operations = 10⁸ per index policy) passed under ASan (455 s) and UBSan (224 s).
+- [x] Benchmarks re-run after the allocation-free changes (5 repetitions, medians) and recorded in `docs/optimization-journal.md`. The index-policy decision is in `docs/adr/0002-order-index-policy.md`: open addressing stays the default.
+- **Speedup achieved:** ~2.5× on the mixed workload and ~2.3× on replace versus `ReferenceBook`. This is short of the 10–50× goal. Cancel and execute are on par with the reference, and best bid+ask is slower (10 ns vs 1.6 ns). Closing the gap is carried into Phase 6: cache the full top-of-book, remove redundant level lookups, and profile with `perf`.
+- Known gaps vs. the design: only the best *price* is cached (quantity is read from the level); the sparse fallback insert is O(n) in the number of out-of-window levels (rare by design); the CI-nightly 10⁷-per-seed soak is not wired into GitHub Actions yet (the script exists).
 
 ### Pitfalls
 - Re-centering the ladder is the hard edge case. Test it explicitly with prices that drift across the window boundary.

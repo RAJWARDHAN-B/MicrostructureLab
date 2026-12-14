@@ -1,15 +1,15 @@
 #pragma once
 
+#include "mlab/core/assert.hpp"
 #include "mlab/memory/object_pool.hpp"
 
-#include <array>
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <memory>
 #include <optional>
 #include <stdexcept>
-#include <unordered_map>
 #include <vector>
 
 namespace mlab {
@@ -142,77 +142,55 @@ private:
 
 class PagedDirectIndex {
 public:
-    static constexpr std::size_t kPageSize = 1024;
+    static constexpr std::size_t kPageSize = 256;
 
-    explicit PagedDirectIndex(std::size_t capacity) : max_entries_(capacity) {}
+    // Every live id needs at most one live page, so `capacity` pages always suffice. The arena is
+    // left uninitialized so the OS commits physical memory only for pages that are actually used.
+    explicit PagedDirectIndex(std::size_t capacity)
+        : directory_(capacity), entries_(allocate_arena(capacity)), live_counts_(capacity, 0),
+          max_entries_(capacity) {
+        free_pages_.reserve(capacity);
+        for (auto page = capacity; page > 0; --page) {
+            free_pages_.push_back(static_cast<std::uint32_t>(page - 1U));
+        }
+    }
 
-    [[nodiscard]] bool insert(std::uint64_t id, std::uint32_t value) {
-        if (size_ >= max_entries_) {
+    [[nodiscard]] bool insert(std::uint64_t id, std::uint32_t value) noexcept {
+        if (size_ >= max_entries_ || find(id)) {
             return false;
         }
-        const auto page_id = id / kPageSize;
-        auto page_it = pages_.find(page_id);
-        if (page_it == pages_.end()) {
-            auto page = std::make_unique<Page>();
-            page_it = pages_.emplace(page_id, std::move(page)).first;
-        }
-        auto& entry = page_it->second->entries[static_cast<std::size_t>(id % kPageSize)];
-        if (entry != kNilIndex) {
-            return false;
-        }
-        entry = value;
+        place(id, value);
         ++size_;
         return true;
     }
 
     [[nodiscard]] std::optional<std::uint32_t> find(std::uint64_t id) const noexcept {
-        const auto page_it = pages_.find(id / kPageSize);
-        if (page_it == pages_.end()) {
+        const auto page = directory_.find(id / kPageSize);
+        if (!page) {
             return std::nullopt;
         }
-        const auto value = page_it->second->entries[static_cast<std::size_t>(id % kPageSize)];
+        const auto value = entry(*page, id);
         return value == kNilIndex ? std::nullopt : std::optional<std::uint32_t>{value};
     }
 
     [[nodiscard]] bool erase(std::uint64_t id) noexcept {
-        const auto page_it = pages_.find(id / kPageSize);
-        if (page_it == pages_.end()) {
+        const auto page = directory_.find(id / kPageSize);
+        if (!page || entry(*page, id) == kNilIndex) {
             return false;
         }
-        auto& entry = page_it->second->entries[static_cast<std::size_t>(id % kPageSize)];
-        if (entry == kNilIndex) {
-            return false;
-        }
-        entry = kNilIndex;
+        release(*page, id);
         --size_;
         return true;
     }
 
     [[nodiscard]] bool replace(std::uint64_t old_id, std::uint64_t new_id,
-                               std::uint32_t value) {
-        if (old_id == new_id) {
+                               std::uint32_t value) noexcept {
+        if (old_id == new_id || !find(old_id) || find(new_id)) {
             return false;
         }
-        const auto old_page_it = pages_.find(old_id / kPageSize);
-        if (old_page_it == pages_.end()) {
-            return false;
-        }
-        auto& old_entry = old_page_it->second->entries[
-            static_cast<std::size_t>(old_id % kPageSize)];
-        if (old_entry == kNilIndex || find(new_id)) {
-            return false;
-        }
-
-        const auto new_page_id = new_id / kPageSize;
-        auto new_page_it = pages_.find(new_page_id);
-        if (new_page_it == pages_.end()) {
-            auto page = std::make_unique<Page>();
-            new_page_it = pages_.emplace(new_page_id, std::move(page)).first;
-        }
-        auto& new_entry = new_page_it->second->entries[
-            static_cast<std::size_t>(new_id % kPageSize)];
-        new_entry = value;
-        old_entry = kNilIndex;
+        // Release first so a full index can still move an id onto a fresh page.
+        release(*directory_.find(old_id / kPageSize), old_id);
+        place(new_id, value);
         return true;
     }
 
@@ -225,19 +203,55 @@ public:
     }
 
     [[nodiscard]] std::size_t page_count() const noexcept {
-        return pages_.size();
+        return directory_.size();
     }
 
 private:
-    struct Page {
-        Page() {
-            entries.fill(kNilIndex);
+    [[nodiscard]] static std::unique_ptr<std::uint32_t[]> allocate_arena(std::size_t capacity) {
+        if (capacity > static_cast<std::size_t>(kNilIndex) ||
+            capacity > std::numeric_limits<std::size_t>::max() / kPageSize) {
+            throw std::length_error("PagedDirectIndex capacity is too large");
         }
+        return std::unique_ptr<std::uint32_t[]>(new std::uint32_t[capacity * kPageSize]);
+    }
 
-        std::array<std::uint32_t, kPageSize> entries;
-    };
+    [[nodiscard]] std::uint32_t& entry(std::uint32_t page, std::uint64_t id) noexcept {
+        return entries_[static_cast<std::size_t>(page) * kPageSize +
+                        static_cast<std::size_t>(id % kPageSize)];
+    }
 
-    std::unordered_map<std::uint64_t, std::unique_ptr<Page>> pages_;
+    [[nodiscard]] std::uint32_t entry(std::uint32_t page, std::uint64_t id) const noexcept {
+        return entries_[static_cast<std::size_t>(page) * kPageSize +
+                        static_cast<std::size_t>(id % kPageSize)];
+    }
+
+    void place(std::uint64_t id, std::uint32_t value) noexcept {
+        const auto page_id = id / kPageSize;
+        auto page = directory_.find(page_id);
+        if (!page) {
+            MLAB_VERIFY(!free_pages_.empty());
+            page = free_pages_.back();
+            free_pages_.pop_back();
+            std::fill_n(&entries_[static_cast<std::size_t>(*page) * kPageSize], kPageSize,
+                        kNilIndex);
+            MLAB_VERIFY(directory_.insert(page_id, *page));
+        }
+        entry(*page, id) = value;
+        ++live_counts_[*page];
+    }
+
+    void release(std::uint32_t page, std::uint64_t id) noexcept {
+        entry(page, id) = kNilIndex;
+        if (--live_counts_[page] == 0) {
+            MLAB_VERIFY(directory_.erase(id / kPageSize));
+            free_pages_.push_back(page);
+        }
+    }
+
+    OpenAddressingIndex directory_;
+    std::unique_ptr<std::uint32_t[]> entries_;
+    std::vector<std::uint32_t> live_counts_;
+    std::vector<std::uint32_t> free_pages_;
     std::size_t max_entries_;
     std::size_t size_{0};
 };

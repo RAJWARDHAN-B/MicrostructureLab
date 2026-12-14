@@ -62,7 +62,7 @@ void test_open_addressing_backshift_preserves_cluster() {
     assert(index.size() == 64);
 }
 
-void test_paged_index_keeps_sparse_pages_after_erase() {
+void test_paged_index_reclaims_empty_pages() {
     mlab::PagedDirectIndex index(4);
     const auto distant_id = (std::uint64_t{1} << 48U) + 77U;
     assert(index.insert(1, 3));
@@ -70,10 +70,23 @@ void test_paged_index_keeps_sparse_pages_after_erase() {
     assert(index.page_count() == 2);
     assert(index.find(distant_id) == 8);
     assert(index.erase(1));
-    assert(index.page_count() == 2);
+    assert(index.page_count() == 1);
+    assert(!index.find(1));
     assert(index.insert(2, 5));
     assert(index.page_count() == 2);
     assert(index.find(2) == 5);
+    assert(index.find(distant_id) == 8);
+}
+
+void test_paged_index_full_replace_moves_to_fresh_page() {
+    mlab::PagedDirectIndex index(1);
+    const auto far_id = 7U + 10U * mlab::PagedDirectIndex::kPageSize;
+    assert(index.insert(7, 0));
+    assert(index.replace(7, far_id, 0));
+    assert(index.page_count() == 1);
+    assert(!index.find(7));
+    assert(index.find(far_id) == 0);
+    assert(index.size() == 1);
 }
 
 }  // namespace
@@ -82,5 +95,6 @@ int main() {
     test_basic_index_operations<mlab::OpenAddressingIndex>();
     test_basic_index_operations<mlab::PagedDirectIndex>();
     test_open_addressing_backshift_preserves_cluster();
-    test_paged_index_keeps_sparse_pages_after_erase();
+    test_paged_index_reclaims_empty_pages();
+    test_paged_index_full_replace_moves_to_fresh_page();
 }

@@ -56,6 +56,10 @@ if(BUILD_TESTING)
     target_link_libraries(order_book_test PRIVATE mlab_project_options)
     add_test(NAME order_book_test COMMAND order_book_test)
 
+    add_executable(order_book_alloc_test tests/unit/order_book_alloc_test.cpp)
+    target_link_libraries(order_book_alloc_test PRIVATE mlab_project_options)
+    add_test(NAME order_book_alloc_test COMMAND order_book_alloc_test)
+
     add_executable(order_book_differential_test
         tests/differential/order_book_differential_test.cpp
     )

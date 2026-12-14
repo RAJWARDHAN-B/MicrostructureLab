@@ -52,7 +52,7 @@
       "inherits": "debug",
       "binaryDir": "${sourceDir}/build/ubsan",
       "cacheVariables": {
-        "CMAKE_CXX_FLAGS": "-fsanitize=undefined -fno-omit-frame-pointer",
+        "CMAKE_CXX_FLAGS": "-fsanitize=undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer",
         "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=undefined"
       }
     },
