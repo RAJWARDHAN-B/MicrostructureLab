@@ -10,6 +10,7 @@ RUN apt-get update \
         clang-tidy \
         cmake \
         git \
+        libclang-rt-dev \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /workspace

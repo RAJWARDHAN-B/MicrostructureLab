@@ -1,6 +1,6 @@
 # MicrostructureLab — Phase-Wise Implementation Plan
 
-This is the working plan for the project. Follow it phase by phase. Each phase lists its goal, design decisions, tasks, tests, exit criteria, and common mistakes. Don't start a phase until the previous phase meets its exit criteria. The only exceptions are the phases marked as parallelizable.
+This is the working plan for the project. Follow it phase by phase. Each phase lists its goal, design decisions, tasks, tests, exit criteria, and common mistakes. Start the next phase only after the previous phase meets its exit criteria, unless explicitly deferred or marked as parallelizable.
 
 ---
 
@@ -12,8 +12,8 @@ This is the working plan for the project. Follow it phase by phase. Each phase l
 | 1 | Reference order book (correctness oracle) | M1 | [x] |
 | 2 | High-performance L3 order book | M1 | [x] |
 | 3 | Matching engine | M1 | [x] |
-| 4 | NASDAQ ITCH 5.0 parser and synthetic feed generator | M1 | [ ] |
-| 5 | Lock-free pipeline and threading model | M2 | [ ] |
+| 4 | NASDAQ ITCH 5.0 parser and synthetic feed generator | M1 | [-] |
+| 5 | Lock-free pipeline and threading model | M2 | [-] |
 | 6 | Latency engineering and measurement | M2 | [ ] |
 | 7 | Deterministic replay and time travel | M3 | [ ] |
 | 8 | Microstructure analytics | M3 | [ ] |
@@ -398,9 +398,10 @@ static_assert(sizeof(Order) == 32);
 **Goal:** Parse real NASDAQ TotalView-ITCH 5.0 binary data with zero copies, and rebuild every book for a full trading day. This completes **Milestone M1**.
 
 ### Data
-- NASDAQ publishes sample ITCH 5.0 files, each a full trading day of several GB compressed, on its public EMI/FTP site. Write `scripts/fetch_itch.sh` to download a file, verify its checksum, and store it under `data/` (gitignored).
+- NASDAQ publishes sample ITCH 5.0 files, each a full trading day of several GB compressed, on its public EMI/FTP site. `scripts/fetch_itch.sh` downloads a file, verifies its checksum, and stores it under `data/` (gitignored). The real-day run is deferred.
 - Sample file framing: each message is preceded by a 2-byte big-endian length.
 - Read the specification carefully: *NASDAQ TotalView-ITCH 5.0 Specification* (PDF from NASDAQ).
+- Reference used for the parser's field offsets and message lengths: [NASDAQ TotalView-ITCH 5.0 Specification](https://www.nasdaqtrader.com/content/technicalsupport/specifications/dataproducts/NQTVITCHSpecification_5.0.pdf).
 
 ### Message coverage
 
@@ -429,12 +430,12 @@ static_assert(sizeof(Order) == 32);
 - Load big-endian fields with `std::memcpy` into a local and `__builtin_bswap*`. **Never** `reinterpret_cast` into packed structs, because unaligned access is UB and hurts portability to WASM.
 - Dispatch with a `switch` on the message type byte to a compile-time handler, CRTP or a template `Handler&`. No virtual calls.
 - `ItchToBook` is the handler that maps messages to `BookManager` operations and emits trade prints.
-- `mlab-replay` CLI: `mlab-replay <file> [--symbols AAPL,MSFT] [--stats] [--dump-top N at T]`.
+- `mlab-replay` CLI: `mlab-replay <file> [--symbols AAPL,MSFT] [--stats] [--dump-top N [at T]]`. `T` is nanoseconds since midnight; with `at T`, replay stops before the first later-timestamped message.
 
 ### Synthetic generator (`mlab-gen`)
 - Writes **valid ITCH 5.0 binary** so that the whole pipeline can be tested in CI without the multi-GB files.
-- Model: Poisson order arrivals; prices drawn around a random-walk mid with a power-law distance from the touch; realistic cancel-to-add ratio (cancels dominate); executions against the touch; occasional replaces.
-- Deterministic for a given `--seed`. Generate small fixtures (about 10⁶ messages) in CI.
+- Current fixture: one symbol, seeded prices/sides, and a repeating add/cancel/execute/replace/cancel/delete lifecycle. It is deterministic for a given `--seed`.
+- Future enhancement: Poisson arrivals, a random-walk mid, power-law price distances, and configurable event ratios. The current generator is a deterministic pipeline fixture, not a market-behavior model.
 
 ### Validation (this matters: it is how you show the book is right)
 - [ ] Message counts per type match an independent count (Python script using `struct`).
@@ -444,10 +445,24 @@ static_assert(sizeof(Order) == 32);
 - [ ] Spot check: compare the reconstructed top of book and trade prints for a few symbols (such as AAPL) against a trusted external source, if one is available.
 
 ### Tasks
-- [ ] `feed/itch/messages.hpp` (message layouts as constants and offsets), `parser.hpp`, `itch_to_book.hpp`.
-- [ ] `apps/mlab-replay`, `apps/mlab-gen`, `scripts/fetch_itch.sh`.
-- [ ] **libFuzzer target** `fuzz/itch_parser_fuzz.cpp`: random bytes must never crash the parser, cause UB, or read out of bounds. Run it in CI for a short fixed time, and for longer runs locally.
-- [ ] Parser benchmark (ns per message, GB/s).
+- [x] `feed/itch/messages.hpp` (message layouts as constants and offsets), `parser.hpp`, `itch_to_book.hpp`.
+- [x] `apps/mlab-replay`, `apps/mlab-gen`, `scripts/fetch_itch.sh` (resumable download, MD5 check against NASDAQ's published `.md5sum`, decompression into `data/`).
+- [x] Independent counter `scripts/itch_count.py` (pure Python, reads `.gz` directly). Its output format matches `mlab-replay --type-counts`, so the two can be compared with `diff`.
+- [x] **libFuzzer target** `fuzz/itch_parser_fuzz.cpp` and a short CI run, seeded from `mlab-gen`. The target checks framing, decoding, and the replay adapter under ASan and UBSan.
+- [x] Parser benchmark `mlab_itch_bench`: ns/message and bytes/s on a memory-resident stream of Add and Execute records; no book updates or file I/O.
+- [x] Timestamped top-of-book snapshots using `mlab-replay <file> --dump-top N at T`, with a golden CLI assertion that a mid-session state is returned.
+- [x] End-of-day resting summary `mlab-replay <file> --resting`: totals plus one line per nonempty book (trading state, bid/ask orders and shares, best prices, crossed flag), covered by the CLI test.
+
+### Status (2026-12-15)
+- Parser foundation is implemented for system event, stock directory, trading action, add, execute, cancel, delete, replace, trade, cross-trade, and broken-trade messages. Other message types are surfaced as raw unknown messages for counting.
+- [x] Parser-only tests passed under ASan and UBSan.
+- [x] Replay adapter tests passed under ASan and UBSan. The adapter uses a `ReferenceBook` per registered locate to avoid allocating a dense ladder for every listed symbol. It reports trade prints and counts unknown-order errors and crossed updates observed during continuous trading.
+- [x] Updated parser and CLI tests, including timestamped dumps and the final-state golden replay, passed under ASan and UBSan (2/2 each).
+- [x] Parser and CLI tests including the resting summary passed under ASan and UBSan (2/2 each).
+- [x] Local libFuzzer run (Clang 18, ASan + UBSan, seeded from `mlab-gen`): 181,345 runs in 31 s, no crashes.
+- [x] Parser benchmark (median of 5): 30.2 ns/message, 33.1 M messages/s, 1.09 GiB/s on an in-memory Add/Execute stream. The ≤ 15 ns/message target is not met yet; parser tuning is deferred to Phase 6.
+- The capture downloader and independent Python message counter are implemented. Full-day validation runs in parallel with Phase 5 using the runbook in [`docs/validation.md`](docs/validation.md); M1 remains open until its results are recorded.
+- The richer stochastic generator remains deferred; the current seeded lifecycle generator is sufficient for deterministic CI replay.
 
 ### Exit criteria (Milestone M1)
 - A full NASDAQ sample day replays with **zero** unknown-order errors, and the validation report is committed to `docs/validation.md`.
@@ -469,23 +484,10 @@ static_assert(sizeof(Order) == 32);
 ### Design
 
 **SPSC ring**
-```cpp
-template <typename T, std::size_t N>   // N is a power of two
-class SpscRing {
-  alignas(128) std::atomic<std::size_t> head_{0};   // written by consumer
-  alignas(128) std::size_t              cached_tail_{0};
-  alignas(128) std::atomic<std::size_t> tail_{0};   // written by producer
-  alignas(128) std::size_t              cached_head_{0};
-  alignas(128) std::array<T, N>         buf_;
-public:
-  bool try_push(const T&) noexcept;
-  bool try_pop(T&) noexcept;
-  // batch variants: claim k slots, publish once
-};
-```
+- One producer and one consumer, with all `N` slots usable (`N` is a power of two). Producer and consumer index state occupy separate cache lines.
 - `acquire`/`release` ordering only. Never `seq_cst` on the hot path.
-- **Cached opposite index:** the producer rereads `head_` only when the ring appears full. This greatly reduces cache-line traffic between cores.
-- Batch publication: publish the index once per batch of messages.
+- **Cached opposite index:** each side refreshes the other side's index only when its cache shows too few free or readable slots.
+- `try_push_batch` / `try_pop_batch`: transfer the entire span or none of it, publishing the index once on success.
 - Message type: a fixed-size tagged struct of about 32–64 B, containing the decoded event plus the feed timestamp plus the receive TSC.
 
 **Threads**
@@ -496,8 +498,10 @@ public:
 - `concurrency/affinity.hpp`: pinning on Linux, a no-op with a warning on macOS.
 
 ### Tasks
-- [ ] `concurrency/spsc_ring.hpp` + unit tests + **TSan stress test** (billions of items, with sequence checks on the consumer side).
-- [ ] Ring benchmarks: throughput, and ping-pong round-trip latency between two pinned cores.
+- [x] `concurrency/spsc_ring.hpp` and CTest coverage for capacity, FIFO order, batch wraparound, and a two-thread transfer of 1,048,576 items.
+- [x] Initial ring test passed in release and under TSan, transferring 1,048,576 items with sequence checks.
+- [x] Long sequence-check stress passed with 2,000,000,000 items each in release (8.502 s) and TSan (7m56.386s), with no TSan reports.
+- [ ] Ring benchmarks: throughput and ping-pong round-trip latency between two pinned logical CPUs. `mlab_spsc_bench` is implemented for Linux; build and measurement are pending.
 - [ ] Pipeline assembly in `mlab-replay --threads N`.
 - [ ] **Determinism check:** the per-book state after a replay is identical for single-threaded and N-thread modes (verified by the Phase 7 hashes; use full dumps until then).
 

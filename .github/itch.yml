@@ -1,0 +1,31 @@
+# PUT THIS IN .github/workflows/itch.yml
+
+name: ITCH validation
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    env:
+      CXX: /usr/bin/clang++
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Ubuntu Clang and sanitizer runtimes
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang libclang-rt-dev
+      - name: Build ITCH tools with sanitizers
+        run: |
+          cmake --preset asan -DMLAB_BUILD_FUZZERS=ON
+          cmake --build --preset asan --parallel --target mlab-gen mlab-replay itch_parser_test itch_parser_fuzz
+      - name: Check parser and golden synthetic replay
+        run: ctest --preset asan -R '^itch_(parser|cli)_test$'
+      - name: Fuzz parser and replay adapter
+        run: |
+          mkdir -p "$RUNNER_TEMP/itch-corpus"
+          ./build/asan/mlab-gen "$RUNNER_TEMP/itch-corpus/orders.itch" --seed 42 --events 42
+          ./build/asan/itch_parser_fuzz "$RUNNER_TEMP/itch-corpus" -max_total_time=15 -max_len=4096 -artifact_prefix="$RUNNER_TEMP/"

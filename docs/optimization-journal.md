@@ -109,3 +109,23 @@ policies, for 10 million requests per policy.
 |---|---|---:|
 | ASan | passed | 59 s |
 | UBSan (`-fno-sanitize-recover=undefined`) | passed | 42 s |
+
+## Phase 4: ITCH parser baseline
+
+`mlab_itch_bench` parses 1,024 Add + Execute pairs (2,048 messages) held in
+memory, using `KeepRunningBatch`, so each reported time is per message. There
+are no book updates and no file I/O. Native `bench` preset, five repetitions.
+
+| Metric | Median |
+|---|---:|
+| Time per message | 30.2 ns |
+| Messages per second | 33.1 M |
+| Throughput | 1.09 GiB/s |
+
+This is about twice the 15 ns/message target. Possible improvements include
+loading fields with fixed-width big-endian reads and removing per-message
+handler branches.
+
+Fuzzing: `itch_parser_fuzz` (Clang 18, libFuzzer + ASan + UBSan, parser plus
+replay adapter, seeded from `mlab-gen`) ran 181,345 inputs in 31 s with no
+crashes.

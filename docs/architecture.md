@@ -42,6 +42,13 @@ flowchart LR
         MATCHTYPES --> ENGINE --> REPORTS
     end
 
+    subgraph FEED["ITCH feed (in progress)"]
+        FRAME["2-byte length-prefixed messages"]
+        PARSER["Bounds-checked ITCH 5.0 parser"]
+        REPLAY["ItchToBook: per-locate books and trade prints"]
+        FRAME --> PARSER --> REPLAY
+    end
+
     subgraph VERIFY["Validation"]
         UNIT["Unit and primitive tests"]
         DIFF["Seeded differential tests"]
@@ -56,6 +63,7 @@ flowchart LR
     REF --> DIFF
     ORDERBOOK --> DIFF
     ENGINE --> DIFF
+    PARSER --> UNIT
     ORDERBOOK --> BENCHTEST
     UNIT --> BOOK
 ```
